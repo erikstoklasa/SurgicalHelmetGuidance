@@ -235,7 +235,7 @@
                         <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-2">
                             <div class="text-[10px] text-slate-400 font-semibold mb-1">LEFT STRIP</div>
                             <div class="flex items-center justify-between gap-1">
-                                <input id="cfgNumLeft" type="number" min="1" max="32" value="9"
+                                <input id="cfgNumLeft" type="number" min="1" max="32" value="6"
                                     class="w-14 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 mono text-xs text-white" />
                                 <label class="flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer" title="Reverse strip direction">
                                     <input id="cfgRevLeft" type="checkbox" class="rounded bg-slate-950 border-slate-700" /> Flip
@@ -245,10 +245,10 @@
                         <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-2">
                             <div class="text-[10px] text-slate-400 font-semibold mb-1">RIGHT STRIP</div>
                             <div class="flex items-center justify-between gap-1">
-                                <input id="cfgNumRight" type="number" min="1" max="32" value="9"
+                                <input id="cfgNumRight" type="number" min="1" max="32" value="6"
                                     class="w-14 bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 mono text-xs text-white" />
                                 <label class="flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer" title="Reverse strip direction">
-                                    <input id="cfgRevRight" type="checkbox" class="rounded bg-slate-950 border-slate-700" /> Flip
+                                    <input id="cfgRevRight" type="checkbox" checked class="rounded bg-slate-950 border-slate-700" /> Flip
                                 </label>
                             </div>
                         </div>
@@ -664,12 +664,12 @@
             stripConfig: {
                 numTop: 13,
                 numBottom: 13,
-                numLeft: 9,
-                numRight: 9,
+                numLeft: 6,
+                numRight: 6,
                 revTop: false,
                 revBottom: false,
                 revLeft: false,
-                revRight: false,
+                revRight: true,
                 brightness: 45
             },
 
@@ -723,6 +723,7 @@
         const hardwareBridge = {
             serialPort: null,
             serialWriter: null,
+            writableStreamClosed: null,
             ws: null,
             streamMode: 'state',       // 'state' | 'pixels'
             inTestPattern: false,
@@ -758,7 +759,7 @@
                     this.serialPort = await navigator.serial.requestPort();
                     await this.serialPort.open({ baudRate: 115200 });
                     const textEncoder = new TextEncoderStream();
-                    textEncoder.readable.pipeTo(this.serialPort.writable);
+                    this.writableStreamClosed = textEncoder.readable.pipeTo(this.serialPort.writable);
                     this.serialWriter = textEncoder.writable.getWriter();
 
                     document.getElementById('lblConnectSerial').textContent = 'Disconnect USB-C';
@@ -776,6 +777,10 @@
                     if (this.serialWriter) {
                         await this.serialWriter.close();
                         this.serialWriter = null;
+                    }
+                    if (this.writableStreamClosed) {
+                        await this.writableStreamClosed.catch(() => {});
+                        this.writableStreamClosed = null;
                     }
                     if (this.serialPort) {
                         await this.serialPort.close();
@@ -1945,8 +1950,8 @@
         function readStripConfigFromInputs() {
             state.stripConfig.numTop = Math.max(1, Math.min(32, parseInt(document.getElementById('cfgNumTop').value, 10) || 13));
             state.stripConfig.numBottom = Math.max(1, Math.min(32, parseInt(document.getElementById('cfgNumBottom').value, 10) || 13));
-            state.stripConfig.numLeft = Math.max(1, Math.min(32, parseInt(document.getElementById('cfgNumLeft').value, 10) || 9));
-            state.stripConfig.numRight = Math.max(1, Math.min(32, parseInt(document.getElementById('cfgNumRight').value, 10) || 9));
+            state.stripConfig.numLeft = Math.max(1, Math.min(32, parseInt(document.getElementById('cfgNumLeft').value, 10) || 6));
+            state.stripConfig.numRight = Math.max(1, Math.min(32, parseInt(document.getElementById('cfgNumRight').value, 10) || 6));
             state.stripConfig.revTop = document.getElementById('cfgRevTop').checked;
             state.stripConfig.revBottom = document.getElementById('cfgRevBottom').checked;
             state.stripConfig.revLeft = document.getElementById('cfgRevLeft').checked;
