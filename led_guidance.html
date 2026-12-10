@@ -469,6 +469,11 @@
                                 <span>3. Bottom Brow + Side Pillars</span>
                                 <span class="text-[10px] opacity-80 font-normal">Bottom Roll + Pitch</span>
                             </button>
+                            <button data-layout="cardinal_4_solid"
+                                class="layout-btn px-3 py-2.5 rounded-lg text-xs font-semibold border border-slate-700 bg-slate-900 text-slate-300 transition text-left flex items-center justify-between">
+                                <span>4. 4-Strip Solid Color Zones</span>
+                                <span class="text-[10px] opacity-80 font-normal">Static Full-Strip</span>
+                            </button>
                         </div>
                     </div>
 
@@ -1480,7 +1485,66 @@
                 state.pixelBuffers.bottom = drawOrthogonalAxisBar(ctx, botNodes, visorX, Math.abs(visorX), isLocked, baseColor, timeSec);
                 state.pixelBuffers.left = drawOrthogonalAxisBar(ctx, leftNodes, visorY, Math.abs(visorY), isLocked, baseColor, timeSec);
                 state.pixelBuffers.right = drawOrthogonalAxisBar(ctx, rightNodes, visorY, Math.abs(visorY), isLocked, baseColor, timeSec);
+
+            } else if (state.layoutMode === 'cardinal_4_solid') {
+                state.pixelBuffers.top = drawSolidDirectionalStrip(ctx, topNodes, visorY, totalErrorDeg, isLocked, baseColor);
+                state.pixelBuffers.bottom = drawSolidDirectionalStrip(ctx, botNodes, -visorY, totalErrorDeg, isLocked, baseColor);
+                state.pixelBuffers.left = drawSolidDirectionalStrip(ctx, leftNodes, -visorX, totalErrorDeg, isLocked, baseColor);
+                state.pixelBuffers.right = drawSolidDirectionalStrip(ctx, rightNodes, visorX, totalErrorDeg, isLocked, baseColor);
             }
+        }
+
+        function getSolidProximityColor(errDeg, isLocked, alpha = 1) {
+            if (isLocked || errDeg <= 2.0) {
+                return `rgba(16, 210, 60, ${alpha})`;
+            }
+            // Smooth Red (far >=14°) -> Yellow (closer ~6.5°) -> Green (on target <=2°) with NO blue
+            const green = [16, 210, 60];
+            const yellow = [250, 204, 21];
+            const red = [244, 50, 50];
+
+            let r, g, b;
+            if (errDeg <= 6.5) {
+                const t = Math.max(0, Math.min(1, (errDeg - 2.0) / 4.5));
+                r = Math.round(green[0] + (yellow[0] - green[0]) * t);
+                g = Math.round(green[1] + (yellow[1] - green[1]) * t);
+                b = Math.round(green[2] + (yellow[2] - green[2]) * t);
+            } else {
+                const t = Math.max(0, Math.min(1, (errDeg - 6.5) / 7.5));
+                r = Math.round(yellow[0] + (red[0] - yellow[0]) * t);
+                g = Math.round(yellow[1] + (red[1] - yellow[1]) * t);
+                b = Math.round(yellow[2] + (red[2] - yellow[2]) * t);
+            }
+            return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        }
+
+        function drawSolidDirectionalStrip(ctx, nodes, primaryDirVal, totalErrorDeg, isLocked, baseColor) {
+            const n = nodes.length;
+            const mid = (n - 1) / 2;
+            const axisAligned = Math.abs(primaryDirVal) <= 1.0;
+            const lit = isLocked || axisAligned || (primaryDirVal > 1.0);
+            let alpha = 1.0;
+
+            if (lit && state.cueMode === 'option_4_brightness' && !isLocked && !axisAligned) {
+                const normErr = Math.min(1, Math.max(0, primaryDirVal / 18));
+                alpha = 0.25 + 0.75 * (1 - normErr);
+            }
+
+            // Use per-axis error for color grading; if this axis is aligned (<=1°), show Green instead of turning off
+            const stripColor = state.cueMode === 'option_2_monochrome'
+                ? baseColor
+                : getSolidProximityColor(axisAligned ? 0 : primaryDirVal, isLocked || axisAligned, alpha);
+            const colorToUse = setAlpha(stripColor, alpha);
+            const rgbTuple = lit ? parseRgbaToRgbTuple(colorToUse) : [0, 0, 0];
+            const stripPixels = [];
+
+            nodes.forEach((node, i) => {
+                const isCenterKeystone = Math.abs(i - mid) < 0.55;
+                drawSingleLED(ctx, node.x, node.y, 6.5, lit, colorToUse, isCenterKeystone);
+                stripPixels.push(rgbTuple);
+            });
+
+            return stripPixels;
         }
 
         function drawDirectionalBarStrip(ctx, nodes, parallelVal, primaryDirVal, totalErrorDeg, isLocked, baseColor, timeSec) {

@@ -138,6 +138,55 @@ public:
         }
     }
 
+    // Smooth Red -> Yellow -> Green proximity color (no blue) for cardinal_4_solid
+    static CRGB getSolidProximityColor(float errDeg, bool isLocked) {
+        if (isLocked || errDeg <= 2.0f) {
+            return CRGB(0, 220, 20);
+        }
+        if (errDeg <= 6.5f) {
+            float t = constrain((errDeg - 2.0f) / 4.5f, 0.0f, 1.0f);
+            return CRGB(
+                (uint8_t)(0   + (250 - 0)   * t),
+                (uint8_t)(220 + (204 - 220) * t),
+                (uint8_t)(20  + (21  - 20)  * t)
+            );
+        }
+        float t = constrain((errDeg - 6.5f) / 7.5f, 0.0f, 1.0f);
+        return CRGB(
+            (uint8_t)(250 + (244 - 250) * t),
+            (uint8_t)(204 + (50  - 204) * t),
+            (uint8_t)(21  + (50  - 21)  * t)
+        );
+    }
+
+    // Static full-strip directional proximity mode ("cardinal_4_solid")
+    void renderSolidDirectionalStrip(
+        CRGB* strip,
+        uint8_t n,
+        float primaryDirVal,
+        float totalErrorDeg,
+        bool isLocked,
+        CRGB baseColor
+    ) {
+        if (n == 0) return;
+        bool axisAligned = fabsf(primaryDirVal) <= 1.0f;
+        bool lit = isLocked || axisAligned || (primaryDirVal > 1.0f);
+        float alpha = 1.0f;
+
+        if (lit && state.cueMode == "option_4_brightness" && !isLocked && !axisAligned) {
+            float normErr = constrain(primaryDirVal / 18.0f, 0.0f, 1.0f);
+            alpha = 0.20f + 0.80f * (1.0f - normErr);
+        }
+
+        CRGB stripCol = (state.cueMode == "option_2_monochrome")
+            ? baseColor
+            : getSolidProximityColor(axisAligned ? 0.0f : primaryDirVal, isLocked || axisAligned);
+        CRGB fillCol = lit ? scaleColorAlpha(stripCol, alpha) : CRGB::Black;
+        for (uint8_t i = 0; i < n; i++) {
+            strip[i] = fillCol;
+        }
+    }
+
     // Matches drawOrthogonalAxisBar() in led_guidance.html
     void renderOrthogonalAxisBar(
         CRGB* strip,
@@ -265,6 +314,11 @@ public:
             renderOrthogonalAxisBar(bottomStrip, config.numBottom, state.visorX, fabsf(state.visorX), isLocked, baseColor, timeSec);
             renderOrthogonalAxisBar(leftStrip,   config.numLeft,  -state.visorY, fabsf(state.visorY), isLocked, baseColor, timeSec);
             renderOrthogonalAxisBar(rightStrip,  config.numRight, -state.visorY, fabsf(state.visorY), isLocked, baseColor, timeSec);
+        } else if (state.layoutMode == "cardinal_4_solid") {
+            renderSolidDirectionalStrip(topStrip,    config.numTop,     state.visorY, state.totalErrorDeg, isLocked, baseColor);
+            renderSolidDirectionalStrip(bottomStrip, config.numBottom, -state.visorY, state.totalErrorDeg, isLocked, baseColor);
+            renderSolidDirectionalStrip(leftStrip,   config.numLeft,   -state.visorX, state.totalErrorDeg, isLocked, baseColor);
+            renderSolidDirectionalStrip(rightStrip,  config.numRight,   state.visorX, state.totalErrorDeg, isLocked, baseColor);
         }
 
         syncToHardwareBuffers();
