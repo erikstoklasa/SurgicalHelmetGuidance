@@ -36,6 +36,14 @@ public:
     void pan(float dx, float dy);
     void zoom(float amount);
     void resetCamera();
+    struct Camera {
+        float yaw = 0.52f;
+        float pitch = 0.46f;
+        float distance = 9.0f;
+        glm::vec3 target{0.0f};
+    };
+    Camera cameraState() const { return camera; }
+    void setCamera(const Camera& state) { camera = state; }
 
     GLuint texture() const { return colorTexture; }
 
@@ -50,11 +58,7 @@ private:
     int width = 0;
     int height = 0;
 
-    float yaw = 0.52f;
-    float pitch = 0.46f;
-    float distance = 9.0f;
-
-    glm::vec3 cameraTarget{0.0f};
+    Camera camera;
 
     struct ModelVertex {
         glm::vec3 position;

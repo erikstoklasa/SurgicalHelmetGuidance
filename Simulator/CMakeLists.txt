@@ -94,25 +94,6 @@ if(WIN32)
     )
 endif()
 
-# OptiTrack NatNet SDK
-set(NATNET_ROOT "$ENV{HOME}/optitrack/natnet")
-
-target_include_directories(surgicalhelmet-simulator PRIVATE
-    "${NATNET_ROOT}/include"
-)
-
-target_link_libraries(surgicalhelmet-simulator PRIVATE
-    "${NATNET_ROOT}/lib/libNatNet.so"
-)
-
-set_target_properties(surgicalhelmet-simulator PROPERTIES
-    BUILD_RPATH "${NATNET_ROOT}/lib"
-)
-
-target_sources(surgicalhelmet-simulator PRIVATE
-    sources/natnet_tracking.cpp
-)
-
 find_package(assimp REQUIRED)
 
 target_link_libraries(surgicalhelmet-simulator PRIVATE
@@ -121,4 +102,13 @@ target_link_libraries(surgicalhelmet-simulator PRIVATE
 
 target_compile_definitions(surgicalhelmet-simulator PRIVATE
     SIM_MODEL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/models"
+    SIM_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(simulator_tests tests/simulator_tests.cpp)
+    target_link_libraries(simulator_tests PRIVATE glm::glm)
+    add_test(NAME simulator_tests COMMAND simulator_tests)
+    add_test(NAME simulator_help COMMAND surgicalhelmet-simulator --help)
+endif()

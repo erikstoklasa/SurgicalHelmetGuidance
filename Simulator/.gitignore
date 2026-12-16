@@ -8,3 +8,6 @@ build/
 # OS-specific files
 .DS_Store
 Thumbs.db
+
+# Imgui
+imgui.ini

@@ -2,9 +2,7 @@
 
 A C++ application for visualizing and simulating rigid-body tracking data for a surgical helmet guidance system.
 
-The simulator supports mock tracking, recorded CSV data, and experimental live OptiTrack tracking through NatNet.
-
-It provides a 3D scene, tracker visualization, playback controls, movement trails, tracking diagnostics, and basic scenario configuration.
+The Simulator plays recorded CSV data and generates mock tracking. It includes a 3D scene, tracker roles, trails, playback diagnostics, a presentation demo and MP4 export. Live OptiTrack input belongs to the separate Calculator. The Simulator builds without the NatNet SDK.
 
 ## Installation
 
@@ -42,39 +40,9 @@ The simulator uses Assimp to import 3D models.
 sudo apt install -y libassimp-dev
 ```
 
-#### 4. Install the OptiTrack NatNet SDK
+#### 4. Optional MP4 export
 
-The NatNet SDK is required by the current CMake configuration for live OptiTrack integration.
-
-Download the Linux/Ubuntu SDK from:
-
-https://www.optitrack.com/support/downloads?cat=developer-tools
-
-Extract it into:
-
-```text
-~/optitrack/natnet/
-```
-
-The directory should contain at least:
-
-```text
-natnet/
-├── include/
-│   └── NatNetClient.h
-├── lib/
-│   └── libNatNet.so
-└── samples/
-```
-
-You can verify the installation with:
-
-```sh
-find ~/optitrack/natnet -name 'libNatNet.so'
-find ~/optitrack/natnet -name 'NatNetClient.h'
-```
-
-NatNet can be compiled and linked without an active Motive server. Live tracking requires a running and reachable Motive instance.
+Install FFmpeg with the `libx264` encoder to use **Save MP4**.
 
 ### Windows
 
@@ -90,39 +58,38 @@ TBD
 
 #### 1. Configure the project
 
-Run this once from the project root directory:
+Run these commands from the repository root. The first configure downloads the pinned dependencies.
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake -S Simulator -B Simulator/build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 ```
 
-CMake will configure the project and prepare its dependencies.
-
-Run the configuration command again after changing CMake settings or adding new source files that need to be included in the build.
-
-#### 2. Build
-
-Run this after changing the source code:
+#### 2. Build and test
 
 ```sh
-cmake --build build
-```
-
-Alternatively, build using multiple CPU cores:
-
-```sh
-cmake --build build -j$(nproc)
+cmake --build Simulator/build
+ctest --test-dir Simulator/build --output-on-failure
 ```
 
 #### 3. Run the simulator
 
-From the project root directory:
-
 ```sh
-./build/surgicalhelmet-simulator
+./Simulator/build/surgicalhelmet-simulator
 ```
 
-Running from the project root is important because the default CSV path is relative to this directory.
+The default demo and models use the data and model directories recorded at build time. You can start the executable from any working directory.
+
+| Optional argument | Effect |
+|---|---|
+| `--csv PATH` | Open another recording. Relative paths start at the current working directory. |
+| `--frames N` | Render a positive number of frames and exit without reading or writing ImGui settings. Useful for a quick graphical test. |
+| `--help` | List the options and exit without opening a window. |
+
+For a short run with the four-tracker sample, use the following command.
+
+```sh
+./Simulator/build/surgicalhelmet-simulator --csv Simulator/data/sample_tracking.csv --frames 12
+```
 
 ### Windows / macOS
 
@@ -148,8 +115,6 @@ It allows you to:
 
 ### Tracking Sources
 
-The simulator currently supports three tracking sources.
-
 #### Mock Tracking
 
 Generates simulated positions and rotations.
@@ -160,20 +125,9 @@ Useful for testing the application without recorded data or OptiTrack hardware.
 
 Loads prerecorded tracking frames from a CSV file.
 
-The default recording is:
+The default recording is `Simulator/data/presentation_demo.csv`. Regenerate it with `python3 Simulator/tools/generate_presentation_demo.py` from the repository root. Use the playback controls to pause, change speed, seek or restart.
 
-```text
-data/sample_tracking.csv
-```
-
-Playback controls include:
-
-- Play / Pause
-- Playback speed
-- Timeline position
-- Restart
-
-The CSV file uses the following columns:
+The project CSV uses the following columns.
 
 ```csv
 frame,time,id,x,y,z,qx,qy,qz,qw,mean_error,valid
@@ -181,15 +135,9 @@ frame,time,id,x,y,z,qx,qy,qz,qw,mean_error,valid
 
 Positions are expressed in meters.
 
-#### Live OptiTrack (NatNet)
+Timestamps are in seconds. Use one row per tracker per frame, with a shared timestamp. A frame with no bodies has only the frame number and time followed by ten commas.
 
-The simulator contains an experimental NatNet input source.
-
-It can connect to an OptiTrack Motive server and receive rigid-body tracking data.
-
-The current implementation uses a direct NatNet connection with server and local IP addresses.
-
-This connection workflow may change later if tracking is handled by a separate application.
+If a tracker disappears or reports `valid=0`, the Scene Manager marks it **Tracking lost** and the model holds its last valid position and orientation. Seeking into a gap uses the last valid pose before that point in the recording. **Waiting** means the tracker has no earlier valid pose. The model appears when its first valid pose arrives. Held poses do not add trail samples or count as current measurements.
 
 ### Camera Controls
 
@@ -263,36 +211,19 @@ Tracker names and roles are independent of OptiTrack tracking IDs.
 
 ### Sample Scenario
 
-The **Load Sample Scenario** button creates a basic demonstration setup.
-
-It assigns the first three visible trackers to:
-
-1. Head
-2. Drill
-3. Target
-
-It also resets and enables the reference direction.
-
-The sample scenario can be used with simulated or recorded tracking data.
+For the bundled demo, **Load Sample Scenario** assigns tracking IDs 1, 2 and 3 to Head, Drill and Target. It restarts playback with a visible reference, yaw 180°, elevation 0° and a planned depth of 50 mm. Assign roles manually for other recordings.
 
 ### Manual Reference
 
-The reference is **not an OptiTrack tracker**.
+The Target supplies the entry point and orientation. Yaw (−180° to +180°) and elevation (−89° to +89°) set the direction relative to the Target. The external yellow arrow points toward the entry. **Depth (mm)** extends the line from that point into the target along the planned direction. The slider changes the planned endpoint and leaves the external arrow in place.
 
-It represents a manually specified desired direction, attached to the Target.
+### Presentation and export
 
-Its position is automatically determined by the Target's tracked position, and its direction follows the Target's orientation.
+**Start Presentation** restarts the CSV, orbits the scene and hides controls, axes and trails. **F9** returns to the previous camera and controls. Outside presentation mode, F9 toggles the controls.
 
-The reference can be adjusted using:
+The bundled demo includes scripted LED cues synchronized with the recording. Other CSVs start with the LED overlay off. Manual LED test patterns are available through the Scene Manager.
 
-- **Yaw:** −180° to +180°
-- **Elevation:** −90° to +90°
-
-Both angles are defined relative to the Target's local coordinate system.
-
-A yellow arrow visualizes the resulting reference direction in the 3D scene.
-
-The reference direction is currently used for visualization. Calibrated drill-to-reference guidance calculations are planned for later development.
+**Save MP4** renders the loaded recording at 30 fps. It writes `recordings/presentation_demo.mp4` under the working directory and overwrites any existing export at that path.
 
 ## 3D Models
 
@@ -340,7 +271,7 @@ The project uses:
 | GLM | Vector, matrix and quaternion mathematics |
 | Dear ImGui | User interface |
 | Assimp | 3D model importing |
-| OptiTrack NatNet | Live tracking integration |
+| FFmpeg | Optional MP4 export |
 
 ### Folder Structure
 
@@ -353,6 +284,7 @@ project/
 ├── scenarios/
 ├── sources/
 ├── src/
+├── tests/
 ├── tools/
 ├── CMakeLists.txt
 └── README.md
@@ -389,8 +321,6 @@ Currently includes:
 - `mock_tracking.hpp`
 - `csv_tracking.hpp`
 - `csv_playback.hpp`
-- `natnet_tracking.hpp`
-- `natnet_tracking.cpp`
 
 Each source provides tracking information that can be converted into the application's common `TrackingFrame` structure.
 
@@ -420,15 +350,7 @@ Contains helper scripts and development utilities, such as the sample tracking d
 
 ## Planned Features
 
-The following features are planned for future development:
-
+- Add an in-app CSV file picker as tracked in [TODO.md](../TODO.md)
 - Save and load scenario configurations
-- Calibrate the drill tip and drilling axis
-- Calculate drill-to-target distance and angular deviation
-- Compare drill orientation with the reference direction
-- Improve live OptiTrack connectivity and source management
-- Simulate the LEDs installed on the surgical helmet
-- Connect guidance calculations to LED feedback
+- Exchange scenario settings and calculated feedback with the Calculator
 - Improve model positioning, scaling and calibration
-- Improve tracking-loss visualization
-- Add further scenario and visualization options
