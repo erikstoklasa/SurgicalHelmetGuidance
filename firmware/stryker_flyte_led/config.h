@@ -11,12 +11,12 @@
 // on your ESP32-WROOM-32:
 //   - Top Brow Strip (13 LEDs)    -> GPIO 17
 //   - Bottom Brow Strip (13 LEDs) -> GPIO 18
-//   - Left Pillar Strip (6 LEDs)  -> GPIO 19
-//   - Right Pillar Strip (6 LEDs) -> GPIO 21
+//   - Left Pillar Strip (7 LEDs)  -> GPIO 19
+//   - Right Pillar Strip (7 LEDs) -> GPIO 21
 //
 // (GPIO 16 also outputs a combined daisy-chained signal simultaneously.)
 
-#define LED_PIN_CHAIN  18   // Single-wire daisy-chain output (Left -> Bottom -> Right -> Top)
+#define LED_PIN_CHAIN  18   // Single-wire daisy-chain output (Top -> Left -> Bottom -> Right)
 
 #define LED_PIN_TOP    17
 #define LED_PIN_BOTTOM 16
@@ -28,10 +28,10 @@
 // ----------------------------------------------------------------------------
 // 2. DEFAULT LED COUNTS PER VISOR SEGMENT
 // ----------------------------------------------------------------------------
-#define DEFAULT_NUM_TOP    13
-#define DEFAULT_NUM_BOTTOM 13
-#define DEFAULT_NUM_LEFT   6
-#define DEFAULT_NUM_RIGHT  6
+#define DEFAULT_NUM_TOP    11
+#define DEFAULT_NUM_BOTTOM 11
+#define DEFAULT_NUM_LEFT   7
+#define DEFAULT_NUM_RIGHT  7
 
 // Maximum LEDs supported per segment (pre-allocated buffer size)
 #define MAX_LEDS_PER_STRIP 32

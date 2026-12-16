@@ -340,16 +340,16 @@ public:
         for (uint8_t i = 0; i < config.numRight && i < MAX_LEDS_PER_STRIP; i++)
             hwRight[i] = config.revRight ? rightStrip[config.numRight - 1 - i] : rightStrip[i];
 
-        // Populate chainBuffer in physical order: LEFT (6) -> BOTTOM (13) -> RIGHT (6) -> TOP (13)
+        // Populate chainBuffer in physical order: TOP (11) -> LEFT (7) -> BOTTOM (11) -> RIGHT (7)
         uint16_t offset = 0;
+        for (uint8_t i = 0; i < config.numTop && offset < MAX_TOTAL_LEDS; i++)
+            chainBuffer[offset++] = hwTop[i];
         for (uint8_t i = 0; i < config.numLeft && offset < MAX_TOTAL_LEDS; i++)
             chainBuffer[offset++] = hwLeft[i];
         for (uint8_t i = 0; i < config.numBottom && offset < MAX_TOTAL_LEDS; i++)
             chainBuffer[offset++] = hwBottom[i];
         for (uint8_t i = 0; i < config.numRight && offset < MAX_TOTAL_LEDS; i++)
             chainBuffer[offset++] = hwRight[i];
-        for (uint8_t i = 0; i < config.numTop && offset < MAX_TOTAL_LEDS; i++)
-            chainBuffer[offset++] = hwTop[i];
         while (offset < MAX_TOTAL_LEDS) {
             chainBuffer[offset++] = CRGB::Black;
         }
