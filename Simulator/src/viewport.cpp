@@ -1,5 +1,6 @@
 
 #include "viewport.hpp"
+#include "../core/helmet_view.hpp"
 #include "../core/scene.hpp"
 #include "../core/scenario_reference.hpp"
 #include "../core/movement_trails.hpp"
@@ -200,7 +201,8 @@ void Viewport::render(
     const MovementTrails &trails,
     bool showTrails,
     const std::unordered_map<uint32_t, int> &trackerRoles,
-    const ScenarioReference &reference)
+    const ScenarioReference &reference,
+    const HelmetView *helmet)
 {
     if (w <= 0 || h <= 0)
         return;
@@ -247,7 +249,7 @@ void Viewport::render(
     }
 
     // Draw global XYZ axes only when axes are enabled.
-    if (axisMode != AxisDisplayMode::Hidden)
+    if (!helmet && axisMode != AxisDisplayMode::Hidden)
     {
         line(vertices, {0, 0, 0}, {2, 0, 0}, {1, 0.2f, 0.2f});
         line(vertices, {0, 0, 0}, {0, 2, 0}, {0.2f, 1, 0.2f});
@@ -262,7 +264,7 @@ void Viewport::render(
 
     for (const auto &body : scene.getBodies())
     {
-        if (!body.visible)
+        if (!body.visible || (helmet && body.id == helmet->headId))
             continue;
 
         glm::vec3 p(
@@ -521,18 +523,14 @@ void Viewport::render(
         }
     }
 
-    glm::vec3 cameraPosition = camera.target + glm::vec3(
-                                                  camera.distance * std::cos(camera.pitch) * std::sin(camera.yaw),
-                                                  camera.distance * std::sin(camera.pitch),
-                                                  camera.distance * std::cos(camera.pitch) * std::cos(camera.yaw));
-
-    glm::mat4 view = glm::lookAt(
-        cameraPosition,
-        camera.target,
-        glm::vec3(0, 1, 0));
+    glm::mat4 view;
+    if (helmet)
+        view = helmet->view;
+    else
+        view = orbitView();
 
     glm::mat4 projection = glm::perspective(
-        glm::radians(45.0f),
+        glm::radians(helmet ? 60.0f : 45.0f),
         static_cast<float>(w) / static_cast<float>(h),
         0.01f, 100.0f);
 
@@ -644,18 +642,21 @@ void Viewport::zoom(float amount)
     camera.distance = glm::clamp(camera.distance, 0.3f, 100.0f);
 }
 
-void Viewport::pan(float dx, float dy)
+glm::mat4 Viewport::orbitView() const
 {
     glm::vec3 eye = camera.target + glm::vec3(
                                        camera.distance * std::cos(camera.pitch) * std::sin(camera.yaw),
                                        camera.distance * std::sin(camera.pitch),
                                        camera.distance * std::cos(camera.pitch) * std::cos(camera.yaw));
 
-    glm::vec3 forward = glm::normalize(camera.target - eye);
-    glm::vec3 right = glm::normalize(
-        glm::cross(forward, glm::vec3(0, 1, 0)));
-    glm::vec3 up = glm::normalize(glm::cross(right, forward));
+    return glm::lookAt(eye, camera.target, glm::vec3(0, 1, 0));
+}
 
+void Viewport::pan(float dx, float dy)
+{
+    const auto axes = glm::transpose(glm::mat3(orbitView()));
+    const auto right = axes[0];
+    const auto up = axes[1];
     float scale = camera.distance * 0.002f;
 
     camera.target += (-dx * right + dy * up) * scale;

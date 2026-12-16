@@ -1,3 +1,5 @@
+#pragma once
+
 #include "rigid_body.hpp"
 #include <vector>
 

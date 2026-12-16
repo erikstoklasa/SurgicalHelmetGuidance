@@ -7,7 +7,6 @@
 #include <string>
 #include <unordered_map>
 #include <optional>
-#include <cfloat>
 #include <unordered_set>
 #include <cmath>
 #include <algorithm>
@@ -22,8 +21,10 @@
 #include "imgui_impl_opengl3.h"
 
 #include "../core/scene.hpp"
+#include "../core/helmet_view.hpp"
 #include "viewport.hpp"
-#include "led_panel.hpp"
+#include "feedback_controls.hpp"
+#include "scene_controls.hpp"
 
 #include "../sources/mock_tracking.hpp"
 #include "../sources/csv_tracking.hpp"
@@ -82,7 +83,7 @@ int main(int argc, char **argv)
         return 1;
     }
     std::error_code fileError;
-    const bool demoRecording = std::filesystem::equivalent(csvPath, demoPath, fileError);
+    const bool demoPathSelected = std::filesystem::equivalent(csvPath, demoPath, fileError);
 
     if (!SDL_Init(SDL_INIT_VIDEO))
     {
@@ -168,10 +169,13 @@ int main(int argc, char **argv)
         }
     }
 
+    const bool demoRecording = demoPathSelected && csvToSceneId.contains(1) &&
+                               csvToSceneId.contains(2) && csvToSceneId.contains(3);
     CSVPlayback playback(recordedFrames);
 
     int sourceMode = 0; // 0 = CSV, 1 = mock
     int previousSourceMode = 0;
+    int requestedSource = 0; // 2 = isolated interactive scene
     std::unordered_set<uint32_t> lostBodies;
 
     MovementTrails trails;
@@ -183,16 +187,9 @@ int main(int argc, char **argv)
     Uint64 previousTicks = SDL_GetTicks();
 
     uint32_t selectedBodyId = 0;
-    uint32_t renameEditingId = 0;
-    char renameBuffer[128] = {};
+    controls::BodyEditor bodyEditor;
 
     std::unordered_map<uint32_t, int> trackerRoles;
-
-    const char *roleNames[] = {
-        "Unassigned",
-        "Head",
-        "Drill",
-        "Target"};
 
     Viewport viewport;
 
@@ -210,6 +207,10 @@ int main(int argc, char **argv)
     }
 
     bool showSceneManager = true;
+    bool followHead = false;
+    // The demo records a horizontal gaze above the table.
+    float replayTilt = demoRecording ? 40.f : 0.f;
+    float mockTilt = 0.f;
     std::optional<Viewport::Camera> previousCamera;
     auto endPresentation = [&]()
     {
@@ -231,14 +232,37 @@ int main(int argc, char **argv)
 
     TrackingFrame latestFrame;
     int axisMode = 1;
+    int practiceAxes = 2;
 
     TrackingDiagnostics diagnostics;
 
     ScenarioReference reference;
 
-    bool showLedOverlay = demoRecording;
-    int ledPattern = 0;
-    bool automaticLedDemo = demoRecording;
+    feedback::LedSettings leds;
+    bool push = false;
+    bool scripted = demoRecording;
+    AudioPlayer audio;
+    Practice practice;
+    PracticeScene practiceScene;
+    controls::Drag drag{};
+    std::optional<Viewport::Camera> beforePractice;
+    const Viewport::Camera practiceCamera{.yaw = -2.36f, .pitch = .45f,
+                                          .distance = 2.40f, .target = {0, .56f, .22f}};
+    const Viewport::Camera demoCamera{.distance = 3.65f, .target = {-.08f, .55f, -.07f}};
+    auto loadSample = [&]() {
+        audio.reset();
+        trackerRoles.clear();
+        trackerRoles[csvToSceneId.at(1)] = 1; // Head
+        trackerRoles[csvToSceneId.at(2)] = 2; // Drill
+        trackerRoles[csvToSceneId.at(3)] = 3; // Target
+        reference = {.yawDeg = 180.0f};
+        playback.time = 0;
+        playback.playing = true;
+        scripted = true;
+        viewport.setCamera(demoCamera);
+    };
+    if (demoRecording)
+        loadSample();
 
     while (running)
     {
@@ -306,687 +330,411 @@ int main(int argc, char **argv)
             }
         }
 
-        if (sourceMode != previousSourceMode)
+        const bool interactive = requestedSource == 2;
+        std::string_view selectTab;
+        if (interactive != beforePractice.has_value())
         {
-            diagnostics.reset();
-            trails.clear();
-            previousFrameNumber.reset();
-            previousSourceMode = sourceMode;
-            selectedBodyId = 0;
-
-            if (sourceMode == 0)
+            audio.reset();
+            if (interactive)
             {
-                for (auto &[csvId, sceneId] : csvToSceneId)
-                    if (!scene.findBody(sceneId))
-                        sceneId = scene.addBody("Tracker " + std::to_string(csvId));
+                beforePractice = viewport.cameraState();
+                viewport.setCamera(practiceCamera);
+                selectTab = "Scenario";
             }
-
-            // Bodies added in mock mode belong only to that source.
-            for (const auto &body : scene.getBodies())
-                scene.findBody(body.id)->visible = sourceMode == 1;
-        }
-
-        if (sourceMode == 0)
-        {
-            if (recordingVideo)
-                playback.time = static_cast<double>(videoFrameIndex) / VideoRecorder::FPS;
             else
-                playback.update(dt);
-
-            latestFrame = *playback.currentFrame();
-        }
-        else
-        {
-            std::vector<uint32_t> ids;
-            for (const auto &body : scene.getBodies())
-                ids.push_back(body.id);
-            latestFrame = makeMockFrame(now / 1000.0, ids);
+            {
+                viewport.setCamera(*beforePractice);
+                beforePractice.reset();
+                selectTab = "Scene";
+            }
         }
 
-        auto findSceneId = [sourceMode, &csvToSceneId](uint32_t trackingId)
+        auto findSceneId = [&](uint32_t trackingId)
         {
             return sourceMode == 0 ? csvToSceneId.at(trackingId) : trackingId;
         };
-
-        // Keep held poses out of the source frame, diagnostics and trails.
-        diagnostics.update(latestFrame);
-        lostBodies.clear();
-        if (sourceMode == 0)
+        if (!interactive)
         {
-            for (const auto &[id, sceneId] : csvToSceneId)
+            sourceMode = requestedSource;
+            if (sourceMode != previousSourceMode)
             {
-                RigidBody *body = scene.findBody(sceneId);
-                const auto *stats = diagnostics.get(id);
-                const auto *pose = playback.lastValidPose(id);
-                body->visible = pose != nullptr;
-                if (pose)
+                audio.reset();
+                diagnostics.reset();
+                trails.clear();
+                previousFrameNumber.reset();
+                previousSourceMode = sourceMode;
+                selectedBodyId = 0;
+
+                if (sourceMode == 0)
                 {
-                    body->position = pose->position;
-                    body->rotation = pose->rotation;
+                    for (auto &[csvId, sceneId] : csvToSceneId)
+                        if (!scene.findBody(sceneId))
+                            sceneId = scene.addBody("Tracker " + std::to_string(csvId));
                 }
-                if (!stats || !stats->valid)
-                    lostBodies.insert(sceneId);
+
+                // Bodies added in mock mode belong only to that source.
+                for (const auto &body : scene.getBodies())
+                    scene.findBody(body.id)->visible = sourceMode == 1;
             }
-        }
 
-        const auto current = latestFrame.frameNumber;
-        if (previousFrameNumber &&
-            (current < *previousFrameNumber || current - *previousFrameNumber > 15))
-            trails.clear();
-
-        for (const auto &tracked : latestFrame.rigidBodies)
-        {
-            if (!tracked.trackingValid)
-                continue;
-            const auto sceneId = findSceneId(tracked.id);
-            if (sourceMode == 1)
+            if (sourceMode == 0)
             {
-                RigidBody *body = scene.findBody(sceneId);
-                body->position = tracked.position;
-                body->rotation = tracked.rotation;
+                if (recordingVideo)
+                    playback.time = static_cast<double>(videoFrameIndex) / VideoRecorder::FPS;
+                else
+                    playback.update(dt);
+
+                latestFrame = *playback.currentFrame();
             }
-            if (previousFrameNumber != current)
-                trails.add(sceneId, tracked.position, static_cast<size_t>(trailLength));
+            else
+            {
+                std::vector<uint32_t> ids;
+                for (const auto &body : scene.getBodies())
+                    ids.push_back(body.id);
+                latestFrame = makeMockFrame(now / 1000.0, ids);
+            }
+
+            // Keep held poses out of the source frame, diagnostics and trails.
+            diagnostics.update(latestFrame);
+            lostBodies.clear();
+            if (sourceMode == 0)
+            {
+                for (const auto &[id, sceneId] : csvToSceneId)
+                {
+                    RigidBody *body = scene.findBody(sceneId);
+                    const auto *stats = diagnostics.get(id);
+                    const auto *pose = playback.lastValidPose(id);
+                    body->visible = pose != nullptr;
+                    if (pose)
+                    {
+                        body->position = pose->position;
+                        body->rotation = pose->rotation;
+                    }
+                    if (!stats || !stats->valid)
+                        lostBodies.insert(sceneId);
+                }
+            }
+
+            const auto current = latestFrame.frameNumber;
+            if (previousFrameNumber &&
+                (current < *previousFrameNumber || current - *previousFrameNumber > 15))
+                trails.clear();
+
+            for (const auto &tracked : latestFrame.rigidBodies)
+            {
+                if (!tracked.trackingValid)
+                    continue;
+                const auto sceneId = findSceneId(tracked.id);
+                if (sourceMode == 1)
+                {
+                    RigidBody *body = scene.findBody(sceneId);
+                    body->position = tracked.position;
+                    body->rotation = tracked.rotation;
+                }
+                if (previousFrameNumber != current)
+                    trails.add(sceneId, tracked.position, static_cast<size_t>(trailLength));
+            }
+            previousFrameNumber = current;
         }
-        previousFrameNumber = current;
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
 
-        static bool orbiting = false;
-        static bool panning = false;
-
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.WantCaptureMouse)
-            orbiting = true;
-
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle) && !io.WantCaptureMouse)
-            panning = true;
-
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
-            orbiting = false;
-
-        if (!ImGui::IsMouseDown(ImGuiMouseButton_Middle))
-            panning = false;
-
-        if (orbiting)
-            viewport.orbit(io.MouseDelta.x, io.MouseDelta.y);
-
-        if (panning)
-            viewport.pan(io.MouseDelta.x, io.MouseDelta.y);
-
-        if (!io.WantCaptureMouse && io.MouseWheel != 0.0f)
-            viewport.zoom(io.MouseWheel);
-
-        if (previousCamera)
+        const auto *screen = ImGui::GetMainViewport();
+        const ImVec2 origin = screen->Pos;
+        const ImVec2 size = screen->Size;
+        const auto &activeScene = interactive ? practiceScene.scene : scene;
+        const auto &roles = interactive ? practiceScene.roles : trackerRoles;
+        float &tilt = interactive ? practice.tilt : sourceMode == 0 ? replayTilt : mockTilt;
+        if (!previousCamera && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+            !ImGui::IsAnyItemActive())
         {
-            float orbitDt = recordingVideo
-                                ? 1.0f / VideoRecorder::FPS
-                                : glm::clamp(
-                                      static_cast<float>(dt),
-                                      0.0f,
-                                      0.05f);
-
-            viewport.orbit(-8.0f * orbitDt, 0.0f);
+            if (ImGui::IsKeyPressed(ImGuiKey_H, false))
+                followHead = !followHead;
+            controls::shortcuts(audio, interactive ? &practice : nullptr);
         }
 
-        // Render 3D background
-        int fbWidth = 0;
-        int fbHeight = 0;
-        SDL_GetWindowSizeInPixels(window, &fbWidth, &fbHeight);
-
-        if (fbWidth > 0 && fbHeight > 0)
-        {
-            viewport.render(
-                scene,
-                previousCamera ? 0 : selectedBodyId,
-                fbWidth,
-                fbHeight,
-                previousCamera ? AxisDisplayMode::Hidden : static_cast<AxisDisplayMode>(axisMode),
-                trails,
-                showTrails && !previousCamera,
-                trackerRoles,
-                reference);
-
-            ImGuiViewport *mainViewport = ImGui::GetMainViewport();
-            ImVec2 pos = mainViewport->Pos;
-            ImVec2 size = mainViewport->Size;
-
-            ImGui::GetBackgroundDrawList(mainViewport)->AddImage(static_cast<ImTextureID>(viewport.texture()), pos, ImVec2(pos.x + size.x, pos.y + size.y), ImVec2(0, 1), ImVec2(1, 0));
-        }
         if (showSceneManager)
         {
-            // Scene Manager
-            ImGui::SetNextWindowPos(
-                ImVec2(28, 28), ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowSize(
-                ImVec2(340, 540), ImGuiCond_FirstUseEver);
-            ImGui::SetNextWindowBgAlpha(0.85f);
-
-            ImGui::Begin("Scene Manager");
-            ImGui::PushItemWidth(-ImGui::GetFontSize() * 10);
-
-            const bool startPresentation = ImGui::Button("Start Presentation");
-            ImGui::SameLine();
-            const bool exportVideo = ImGui::Button("Save MP4");
-            if (startPresentation || exportVideo)
+            ImGui::SetNextWindowPos({origin.x + 28, origin.y + 28}, ImGuiCond_FirstUseEver);
+            ImGui::SetNextWindowSize({glm::clamp(size.x - 56.f, 260.f, 412.f), 0});
+            ImGui::SetNextWindowSizeConstraints({0, 0}, {size.x, glm::max(100.f, size.y - 56)});
+            ImGui::SetNextWindowBgAlpha(.85f);
+            const bool expanded = ImGui::Begin("Scene Manager###SimulatorPanel", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+            if (expanded)
             {
-                sourceMode = 0;
-                playback.time = 0.0;
-                playback.playing = !exportVideo;
-                playback.speed = 1.0f;
-                previousCamera = viewport.cameraState();
-                if (demoRecording)
+                ImGui::RadioButton("CSV replay", &requestedSource, 0);
+                ImGui::SameLine();
+                ImGui::RadioButton("Mock", &requestedSource, 1);
+                ImGui::SameLine();
+                ImGui::RadioButton("Interactive", &requestedSource, 2);
+                if (ImGui::GetWindowWidth() >= 400)
+                    ImGui::SameLine();
+                ImGui::Checkbox("Follow head", &followHead);
+                controls::hint("H toggles the helmet camera. F9 hides the controls.");
+                if (followHead)
                 {
-                    automaticLedDemo = true;
-                    showLedOverlay = true;
-                    viewport.setCamera({.distance = 5.0f, .target = {-0.08f, 0.56f, -0.07f}});
-                }
-                showSceneManager = false;
-                videoStatus.clear();
-                videoExportRequested = exportVideo;
-            }
-
-            if (!videoStatus.empty())
-            {
-                ImGui::TextWrapped(
-                    "%s",
-                    videoStatus.c_str());
-            }
-
-            ImGui::TextDisabled("F9 toggles controls");
-
-            ImGui::Separator();
-
-            if (demoRecording && ImGui::Button("Load Sample Scenario"))
-            {
-                sourceMode = 0;
-                trackerRoles.clear();
-
-                auto assignRole = [&](uint32_t trackingId, int role)
-                {
-                    auto it = csvToSceneId.find(trackingId);
-
-                    if (it != csvToSceneId.end() &&
-                        scene.findBody(it->second))
-                    {
-                        trackerRoles[it->second] = role;
-                    }
-                };
-
-                assignRole(1, 1); // Head
-                assignRole(2, 2); // Drill
-                assignRole(3, 3); // Target
-
-                reference.yawDeg = 180.0f;
-                reference.elevationDeg = 0.0f;
-                reference.depthMm = 50.0f;
-                reference.visible = true;
-
-                playback.time = 0.0;
-                playback.playing = true;
-            }
-            ImGui::Separator();
-
-            ImGui::BeginDisabled(sourceMode != 1);
-
-            if (ImGui::Button("Add Body"))
-                selectedBodyId = scene.addBody("New Body");
-
-            ImGui::SameLine();
-
-            ImGui::BeginDisabled(selectedBodyId == 0);
-
-            if (ImGui::Button("Remove Selected"))
-            {
-                if (scene.removeBody(selectedBodyId))
-                    selectedBodyId = 0;
-            }
-            ImGui::EndDisabled();
-
-            ImGui::EndDisabled();
-            ImGui::Separator();
-
-            for (const auto &body : scene.getBodies())
-            {
-                const bool lost = lostBodies.contains(body.id);
-                if (!body.visible && !lost)
-                    continue;
-
-                int role = 0;
-
-                if (auto it = trackerRoles.find(body.id);
-                    it != trackerRoles.end())
-                {
-                    role = it->second;
-                }
-
-                std::string label = body.name + " [" + roleNames[role] + "]";
-                if (lost)
-                {
-                    label += body.visible ? " - Tracking lost" : " - Waiting";
-                    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 190, 85, 255));
-                }
-                label += "###body" + std::to_string(body.id);
-                if (ImGui::Selectable(label.c_str(), selectedBodyId == body.id))
-                    selectedBodyId = body.id;
-                if (lost)
-                    ImGui::PopStyleColor();
-            }
-
-            ImGui::Separator();
-
-            if (selectedBodyId != renameEditingId)
-            {
-                renameEditingId = selectedBodyId;
-
-                if (RigidBody *body = scene.findBody(selectedBodyId))
-                {
-                    std::snprintf(
-                        renameBuffer,
-                        sizeof(renameBuffer),
-                        "%s",
-                        body->name.c_str());
-                }
-                else
-                {
-                    renameBuffer[0] = '\0';
+                    ImGui::BeginDisabled(interactive && practice.lost);
+                    ImGui::SetNextItemWidth(-116);
+                    ImGui::SliderFloat("Camera tilt", &tilt, -90, 90, "%.0f deg", ImGuiSliderFlags_AlwaysClamp);
+                    controls::hint("Positive angles look down.");
+                    ImGui::EndDisabled();
                 }
             }
-
-            if (RigidBody *body = scene.findBody(selectedBodyId))
+            if (expanded && ImGui::BeginTabBar("Workspace", ImGuiTabBarFlags_FittingPolicyScroll))
             {
-                ImGui::InputText(
-                    "Name",
-                    renameBuffer,
-                    sizeof(renameBuffer));
-
-                if (ImGui::Button("Rename") && renameBuffer[0] != '\0')
+                if (controls::beginTab("Scene", selectTab))
                 {
-                    body->name = renameBuffer;
-                }
-            }
-
-            if (scene.findBody(selectedBodyId))
-            {
-                ImGui::Separator();
-                ImGui::Text("Scenario Assignment");
-
-                int role = 0;
-
-                if (auto it = trackerRoles.find(selectedBodyId);
-                    it != trackerRoles.end())
-                {
-                    role = it->second;
-                }
-
-                if (ImGui::Combo(
-                        "Role",
-                        &role,
-                        roleNames,
-                        IM_ARRAYSIZE(roleNames)))
-                {
-                    if (role == 0)
-                    {
-                        trackerRoles.erase(selectedBodyId);
-                    }
+                    if (interactive)
+                        controls::note("Use Scenario to move the head, drill and target.");
                     else
                     {
-                        for (auto &[id, assignedRole] : trackerRoles)
+                        if (sourceMode == 0)
                         {
-                            if (assignedRole == role)
-                                assignedRole = 0;
+                            ImGui::SeparatorText("Playback");
+                            ImGui::Checkbox("Playing", &playback.playing);
+
+                            ImGui::SliderFloat(
+                                "Speed", &playback.speed,
+                                0.1f, 3.0f, "%.1fx");
+
+                            float timeline = static_cast<float>(playback.time);
+
+                            if (ImGui::SliderFloat(
+                                    "Timeline", &timeline,
+                                    0.0f, static_cast<float>(playback.duration()),
+                                    "%.2f s"))
+                            {
+                                playback.time = timeline;
+                            }
+
+                            if (ImGui::Button("Restart"))
+                                playback.time = 0.0;
+                            if (demoRecording)
+                            {
+                                ImGui::SameLine();
+                                if (ImGui::Button("Load Sample Scenario"))
+                                    loadSample();
+                            }
                         }
-
-                        trackerRoles[selectedBodyId] = role;
+                        bodyEditor.draw(scene, selectedBodyId, trackerRoles, lostBodies, sourceMode == 1);
+                        ImGui::Checkbox("Show Trails", &showTrails);
+                        ImGui::SliderInt("Trail Length", &trailLength, 10, 500);
+                        if (ImGui::Button("Clear Trails"))
+                            trails.clear();
                     }
+                    ImGui::Combo("Body Axes", interactive ? &practiceAxes : &axisMode, "Always\0Selected only\0Hidden\0");
+                    controls::endTab();
                 }
-            }
-
-            ImGui::Separator();
-            ImGui::Text("Manual Reference");
-
-            ImGui::Checkbox("Show Reference", &reference.visible);
-
-            ImGui::SliderFloat(
-                "Yaw (deg)",
-                &reference.yawDeg,
-                -180.0f,
-                180.0f);
-
-            ImGui::SliderFloat(
-                "Elevation (deg)",
-                &reference.elevationDeg,
-                -89.0f,
-                89.0f);
-
-            ImGui::SliderFloat("Depth (mm)", &reference.depthMm, 1.0f, 200.0f,
-                               "%.1f mm", ImGuiSliderFlags_AlwaysClamp);
-
-            if (ImGui::Button("Reset Reference Direction"))
-            {
-                reference.yawDeg = 0.0f;
-                reference.elevationDeg = 0.0f;
-            }
-
-            ImGui::Separator();
-            ImGui::Text("Camera");
-
-            if (ImGui::Button("Reset Camera"))
-                viewport.resetCamera();
-
-            ImGui::Separator();
-
-            ImGui::Combo(
-                "Tracking Source",
-                &sourceMode,
-                "CSV Playback\0Mock Tracking\0");
-
-            if (sourceMode == 0)
-            {
-                ImGui::Checkbox("Playing", &playback.playing);
-
-                ImGui::SliderFloat(
-                    "Speed", &playback.speed,
-                    0.1f, 3.0f, "%.1fx");
-
-                float timeline = static_cast<float>(playback.time);
-
-                if (ImGui::SliderFloat(
-                        "Timeline", &timeline,
-                        0.0f, static_cast<float>(playback.duration()),
-                        "%.2f s"))
+                if (controls::beginTab("Scenario", selectTab))
                 {
-                    playback.time = timeline;
-                }
-
-                if (ImGui::Button("Restart"))
-                    playback.time = 0.0;
-            }
-
-            ImGui::Text("Source: %s", sourceMode == 0 ? "CSV" : "MOCK");
-            ImGui::Text("Frame: %u", latestFrame.frameNumber);
-            ImGui::Text("Time: %.3f s", latestFrame.timestampSeconds);
-            ImGui::Text("Tracked bodies: %td",
-                        std::count_if(latestFrame.rigidBodies.begin(), latestFrame.rigidBodies.end(),
-                                      [](const auto &body) { return body.trackingValid; }));
-
-            // Body Inspector - quaternion and position
-
-            ImGui::Separator();
-            ImGui::Text("Body Inspector");
-
-            const TrackedRigidBody *selected = nullptr;
-
-            for (const auto &body : latestFrame.rigidBodies)
-            {
-                if (findSceneId(body.id) == selectedBodyId)
-                {
-                    selected = &body;
-                    break;
-                }
-            }
-
-            if (lostBodies.contains(selectedBodyId))
-            {
-                const auto *body = scene.findBody(selectedBodyId);
-                ImGui::TextWrapped("%s", body && body->visible
-                    ? "Tracking lost. Showing the last valid pose."
-                    : "Waiting for the first valid pose.");
-            }
-            else if (selected)
-            {
-                ImGui::Text("ID: %u", selected->id);
-                ImGui::Text("Tracking: %s",
-                            selected->trackingValid ? "VALID" : "INVALID");
-
-                ImGui::Text("Mean Error: %.6f", selected->meanError);
-
-                if (selected->trackingValid)
-                {
-                    const auto &p = selected->position;
-                    const auto &r = selected->rotation;
-
-                    ImGui::Text("Position (m)");
-                    ImGui::Text("X: %.4f  Y: %.4f  Z: %.4f",
-                                p.x, p.y, p.z);
-
-                    ImGui::Text("Quaternion (w, x, y, z)");
-                    ImGui::Text("%.4f  %.4f  %.4f  %.4f",
-                                r.w, r.x, r.y, r.z);
-
-                    glm::quat q(r.w, r.x, r.y, r.z);
-
-                    if (glm::dot(q, q) > 1e-8f)
+                    if (interactive)
                     {
-                        glm::vec3 euler = glm::degrees(
-                            glm::eulerAngles(glm::normalize(q)));
-
-                        ImGui::Text("Euler XYZ (deg)");
-                        ImGui::Text("X: %.2f  Y: %.2f  Z: %.2f",
-                                    euler.x, euler.y, euler.z);
-                    }
-                }
-
-                ImGui::Separator();
-                ImGui::Text("Movement Diagnostics");
-
-                const BodyDiagnostics *stats = diagnostics.get(selected->id);
-
-                if (stats)
-                {
-                    if (stats->valid)
-                    {
-                        ImGui::Text(
-                            "Speed: %.2f mm/s",
-                            stats->speedMps * 1000.0f);
+                        controls::practicePanel(practice, practiceScene.reference, drag, leds, followHead);
+                        if (!leds.enabled || leds.pattern != feedback::Pattern::Guidance)
+                        {
+                            if (ImGui::Button("Resume LED guidance"))
+                            {
+                                leds.enabled = true;
+                                leds.pattern = feedback::Pattern::Guidance;
+                            }
+                            ImGui::SameLine();
+                            ImGui::TextDisabled("%s", leds.enabled ? "Test pattern active" : "LEDs off");
+                        }
                     }
                     else
                     {
-                        ImGui::TextDisabled("Speed: unavailable");
-                    }
+                        ImGui::SeparatorText("Reference");
+                        controls::note("Angles are relative to the target. Depth extends inward from the entry point.");
+                        ImGui::Checkbox("Show Reference", &reference.visible);
 
-                    if (!stats->speedHistory.empty())
-                    {
-                        ImGui::PlotLines(
-                            "Speed history (m/s)",
-                            stats->speedHistory.data(),
-                            static_cast<int>(stats->speedHistory.size()),
-                            0,
-                            nullptr,
-                            0.0f,
-                            FLT_MAX,
-                            ImVec2(0, 80));
+                        ImGui::SliderFloat(
+                            "Yaw (deg)",
+                            &reference.yawDeg,
+                            -180.0f,
+                            180.0f);
+
+                        ImGui::SliderFloat(
+                            "Elevation (deg)",
+                            &reference.elevationDeg,
+                            -89.0f,
+                            89.0f);
+
+                        ImGui::SliderFloat("Depth (mm)", &reference.depthMm, 1.0f, 200.0f,
+                                           "%.1f mm", ImGuiSliderFlags_AlwaysClamp);
+
+                        if (ImGui::Button("Reset Reference Direction"))
+                        {
+                            reference.yawDeg = 0.0f;
+                            reference.elevationDeg = 0.0f;
+                        }
+                        if (demoRecording && sourceMode == 0)
+                        {
+                            ImGui::Separator();
+                            ImGui::Checkbox("Scripted feedback", &scripted);
+                            if (scripted)
+                                controls::note("Cues follow the demo even when you edit the reference.");
+                        }
                     }
+                    controls::endTab();
                 }
+                if (controls::beginTab("LEDs", selectTab))
+                {
+                    controls::ledPanel(leds, push);
+                    if (!interactive && !(demoRecording && sourceMode == 0 && scripted) &&
+                        leds.pattern == feedback::Pattern::Guidance)
+                        controls::note("Switch to Interactive to try live LED cues.");
+                    controls::endTab();
+                }
+                if (controls::beginTab("Audio", selectTab))
+                {
+                    controls::audioPanel(audio, interactive ? &practice : nullptr, !lostBodies.empty());
+                    controls::endTab();
+                }
+                if (controls::beginTab("Diagnostics", selectTab))
+                {
+                    ImGui::Text("Display FPS   %.1f", io.Framerate);
+                    if (interactive)
+                    {
+                        ImGui::SeparatorText("Synthetic input");
+                        if (practice.lost)
+                            ImGui::TextDisabled("Tracking lost. Holding last pose.");
+                        else
+                        {
+                            const auto movement = practice.cue().correction;
+                            ImGui::Text("Handle tilt   %.1f, %.1f deg", practice.handle.x, practice.handle.y);
+                            if (!practice.hideTarget)
+                                ImGui::Text("Target tilt   %.1f, %.1f deg", practice.target.x, practice.target.y);
+                            ImGui::Text("Yaw %.1f deg    Roll %.1f deg", practice.yaw, practice.roll);
+                            ImGui::Text("Distance %.2f m    Height %.2f m", practice.headDistance, practice.headHeight);
+                            ImGui::Text("Correction    %.1f right, %.1f forward (deg)", movement.x, movement.y);
+                        }
+                    }
+                    else
+                    {
+                        controls::trackingPanel(scene, selectedBodyId, latestFrame, diagnostics, lostBodies,
+                                                sourceMode == 0 ? &csvToSceneId : nullptr);
+                    }
+                    controls::endTab();
+                }
+                if (controls::beginTab("Presentation", selectTab))
+                {
+                    if (ImGui::Button("Reset Camera"))
+                    {
+                        followHead = false;
+                        if (interactive)
+                            viewport.setCamera(practiceCamera);
+                        else if (demoRecording && sourceMode == 0)
+                            viewport.setCamera(demoCamera);
+                        else
+                            viewport.resetCamera();
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("H  Follow head    F9  Controls");
+                    ImGui::Separator();
+                    ImGui::BeginDisabled(interactive || sourceMode != 0);
+                    const bool startPresentation = ImGui::Button("Start Presentation");
+                    ImGui::SameLine();
+                    const bool exportVideo = ImGui::Button("Save MP4");
+                    controls::hint("Silent video. Replaces recordings/presentation_demo.mp4.");
+                    ImGui::EndDisabled();
+                    if (startPresentation || exportVideo)
+                    {
+                        playback.time = 0.0;
+                        playback.playing = !exportVideo;
+                        playback.speed = 1.0f;
+                        previousCamera = viewport.cameraState();
+                        if (demoRecording && !followHead)
+                            viewport.setCamera({.distance = 5.0f, .target = {-0.08f, 0.56f, -0.07f}});
+                        showSceneManager = false;
+                        videoStatus.clear();
+                        videoExportRequested = exportVideo;
+                        audio.reset();
+                    }
+                    if (interactive || sourceMode != 0)
+                        ImGui::TextDisabled("Select CSV replay to present or export.");
+                    else
+                        controls::note(followHead ? "Playback and MP4 use the helmet view."
+                                                  : "The camera orbits the scene during playback and export.");
+                    if (!videoStatus.empty())
+                        ImGui::TextWrapped("%s", videoStatus.c_str());
+                    controls::endTab();
+                }
+                ImGui::EndTabBar();
             }
-            else
-            {
-                ImGui::TextDisabled("No tracking data for selected body");
-            }
-
-            // Diagnostics
-            ImGui::Separator();
-            ImGui::Text("Diagnostics");
-
-            ImGui::Text("Display FPS: %.1f", io.Framerate);
-
-            ImGui::Text(
-                "Tracking rate (estimated): %.1f Hz",
-                diagnostics.getFrameRateHz());
-
-            // Axis Display Mode
-            ImGui::Separator();
-            ImGui::Text("Visualization");
-
-            ImGui::Combo(
-                "Body Axes",
-                &axisMode,
-                "Always\0Selected only\0Hidden\0");
-
-            // Movement Trails
-            ImGui::Separator();
-            ImGui::Text("Movement Trails");
-
-            ImGui::Checkbox("Show Trails", &showTrails);
-
-            ImGui::SliderInt(
-                "Trail Length",
-                &trailLength,
-                10,
-                500);
-
-            if (ImGui::Button("Clear Trails"))
-                trails.clear();
-
-            ImGui::Separator();
-
-            ImGui::Text("Helmet LED Simulation");
-
-            ImGui::Checkbox("Show LEDs", &showLedOverlay);
-
-            if (demoRecording)
-                ImGui::Checkbox("Automatic LED Demo", &automaticLedDemo);
-
-            // Manual controls remain available.
-            // Disable them only while automatic CSV feedback is active.
-            bool autoActive = automaticLedDemo && sourceMode == 0;
-
-            ImGui::BeginDisabled(autoActive);
-
-            ImGui::Combo(
-                "LED Test Pattern",
-                &ledPattern,
-                "Off\0"
-                "All Green\0"
-                "Left Amber\0"
-                "Right Amber\0"
-                "Top Amber\0"
-                "Bottom Amber\0"
-                "All Red\0");
-
-            ImGui::EndDisabled();
-
-            if (autoActive)
-            {
-                ImGui::TextDisabled(
-                    "Feedback synchronized with CSV playback");
-            }
-
-            ImGui::PopItemWidth();
             ImGui::End();
         }
 
-        if (automaticLedDemo && sourceMode == 0)
+        const bool useScript = !interactive && demoRecording && sourceMode == 0 && scripted;
+        feedback::Cue cue;
+        if (interactive)
         {
-
-            struct DemoLedKeyframe
-            {
-                float time;
-                float xError;
-                float yError;
-            };
-
-            // Matches the Python drill animation.
-            static constexpr DemoLedKeyframe cues[] = {
-                {0.0f, -16.0f, 12.0f},
-                {1.5f, -16.0f, 12.0f},
-                {3.5f, -7.0f, 6.0f},
-                {5.5f, -2.0f, 1.0f},
-                {6.5f, 0.0f, 0.0f},
-                {7.5f, 0.0f, 0.0f},
-                {8.7f, 9.0f, -6.0f},
-                {10.4f, 4.0f, -3.0f},
-                {11.5f, 0.0f, 0.0f},
-                {15.0f, 0.0f, 0.0f}};
-
-            const float t = static_cast<float>(playback.time);
-
-            float errorX = 0.0f;
-            float errorY = 0.0f;
-
-            constexpr int cueCount =
-                sizeof(cues) / sizeof(cues[0]);
-
-            for (int i = 0; i < cueCount - 1; ++i)
-            {
-                const auto &a = cues[i];
-                const auto &b = cues[i + 1];
-
-                if (t <= b.time)
-                {
-                    float u = (t - a.time) / (b.time - a.time);
-                    u = glm::clamp(u, 0.0f, 1.0f);
-                    u = u * u * (3.0f - 2.0f * u);
-
-                    errorX =
-                        a.xError + (b.xError - a.xError) * u;
-
-                    errorY =
-                        a.yError + (b.yError - a.yError) * u;
-
-                    break;
-                }
-            }
-
-            // The scripted correction values represent
-            // world X and world Z directions.
-            glm::vec3 worldCorrection(
-                errorX,
-                0.0f,
-                errorY);
-
-            glm::vec3 headCorrection = worldCorrection;
-
-            // Convert the correction into the tracked Head's
-            // coordinate system.
-            for (const auto &body : scene.getBodies())
-            {
-                auto it = trackerRoles.find(body.id);
-
-                if (!body.visible ||
-                    it == trackerRoles.end() ||
-                    it->second != 1)
-                {
-                    continue;
-                }
-
-                glm::quat headRotation(
-                    body.rotation.w,
-                    body.rotation.x,
-                    body.rotation.y,
-                    body.rotation.z);
-
-                if (glm::dot(headRotation, headRotation) > 1e-8f)
-                {
-                    headRotation = glm::normalize(headRotation);
-
-                    headCorrection =
-                        glm::inverse(headRotation) * worldCorrection;
-                }
-
-                break;
-            }
-
-            // Helmet steering convention for the demonstration:
-            // +X = correct toward wearer's right
-            // -X = correct toward wearer's left
-            // +Y = correct upward/forward
-            // -Y = correct downward/backward
-
-            const float visorX = -headCorrection.x;
-            const float visorY = headCorrection.z;
-
-            drawGuidanceLedOverlay(
-                visorX,
-                visorY,
-                t,
-                showLedOverlay);
+            practiceScene.update(practice);
+            cue = practice.cue();
         }
-        else
+        else if (!lostBodies.empty())
+            cue.lost = true;
+        else if (useScript)
         {
-            // Existing manual LED patterns remain available.
-            drawLedOverlay(ledPattern, showLedOverlay);
+            // The bundled script was authored for the original head tracker.
+            const auto &q = scene.findBody(csvToSceneId.at(1))->rotation;
+            cue = feedback::scriptedCue(static_cast<float>(playback.time), {q.w, q.x, q.y, q.z});
+        }
+        audio.update(ImGui::GetTime(), cue, push, recordingVideo || videoExportRequested);
+
+        // Practice already applies tilt to the synthetic head pose.
+        const auto helmet = followHead ? helmetView(activeScene, roles, interactive ? 0.f : tilt) : std::nullopt;
+        if (!helmet)
+        {
+            if (previousCamera)
+            {
+                const float orbitDt = recordingVideo ? 1.f / VideoRecorder::FPS
+                                                     : glm::clamp(float(dt), 0.f, .05f);
+                if (!followHead)
+                    viewport.orbit(-8.f * orbitDt, 0);
+            }
+            else if (!io.WantCaptureMouse)
+            {
+                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0))
+                    viewport.orbit(io.MouseDelta.x, io.MouseDelta.y);
+                if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle, 0))
+                    viewport.pan(io.MouseDelta.x, io.MouseDelta.y);
+                if (io.MouseWheel != 0)
+                    viewport.zoom(io.MouseWheel);
+            }
+        }
+
+        int fbWidth = 0, fbHeight = 0;
+        SDL_GetWindowSizeInPixels(window, &fbWidth, &fbHeight);
+        if (fbWidth > 0 && fbHeight > 0 && size.x > 0 && size.y > 0)
+        {
+            viewport.render(
+                activeScene,
+                previousCamera || interactive ? 0 : selectedBodyId,
+                fbWidth, fbHeight,
+                previousCamera ? AxisDisplayMode::Hidden : static_cast<AxisDisplayMode>(interactive ? practiceAxes : axisMode),
+                trails, showTrails && !interactive && !previousCamera,
+                roles, interactive ? practiceScene.reference : reference,
+                helmet ? &*helmet : nullptr);
+
+            ImGui::GetBackgroundDrawList()->AddImage(static_cast<ImTextureID>(viewport.texture()),
+                origin, {origin.x + size.x, origin.y + size.y}, {0, 1}, {1, 0});
+            const float seconds = !interactive && sourceMode == 0 &&
+                                  (leds.pattern == feedback::Pattern::Guidance || recordingVideo)
+                                      ? float(playback.time) : float(ImGui::GetTime());
+            if (interactive || useScript || leds.pattern != feedback::Pattern::Guidance)
+                drawLedOverlay(leds, cue, push, seconds, origin, size);
+            const char *cameraWarning = nullptr;
+            if (followHead && !helmet)
+            {
+                const bool assigned = std::any_of(roles.begin(), roles.end(),
+                    [](const auto &role) { return role.second == 1; });
+                cameraWarning = assigned ? "No valid Head pose" : "Assign Head in Scene";
+            }
+            if (showSceneManager || cue.lost || cameraWarning)
+                controls::status(origin, size, cue, useScript,
+                                 leds.enabled && leds.pattern != feedback::Pattern::Guidance, cameraWarning);
         }
 
         // Render UI
@@ -1059,6 +807,7 @@ int main(int argc, char **argv)
             running = false;
     }
 
+    audio.close();
     viewport.shutdown();
 
     ImGui_ImplOpenGL3_Shutdown();

@@ -3,11 +3,13 @@
 #include <cstdint>
 #include <glad/gl.h>
 #include <glm/vec3.hpp>
+#include <glm/mat4x4.hpp>
 #include <unordered_map>
 #include <array>
 #include <vector>
 
 class Scene;
+struct HelmetView;
 class MovementTrails;
 struct ScenarioReference;
 
@@ -29,7 +31,8 @@ public:
         const MovementTrails& trails,
         bool showTrails,
         const std::unordered_map<uint32_t, int>& trackerRoles,
-        const ScenarioReference& reference
+        const ScenarioReference& reference,
+        const HelmetView* helmet
     );
     void shutdown();
     void orbit(float dx, float dy);
@@ -59,6 +62,7 @@ private:
     int height = 0;
 
     Camera camera;
+    glm::mat4 orbitView() const;
 
     struct ModelVertex {
         glm::vec3 position;
