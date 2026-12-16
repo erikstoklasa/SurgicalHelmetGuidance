@@ -1,0 +1,9 @@
+# Local editor configuration
+.vscode/
+
+# OS-specific files
+.DS_Store
+Thumbs.db
+
+# PlatformIO build files and dependencies
+/firmware/stryker_flyte_led/.pio/
